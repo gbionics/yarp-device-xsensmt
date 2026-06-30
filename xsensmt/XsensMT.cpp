@@ -246,6 +246,7 @@ bool XsensMT::open(yarp::os::Searchable &config)
     std::string comPortString = config.check("serial", yarp::os::Value("/dev/ttyUSB0"), "File of the serial device.").asString().c_str();
     int baudRate = config.check("baud", yarp::os::Value(115200), "Baud rate used by the serial communication.").asInt32();
     m_timeoutInSecond = config.check("timeout", yarp::os::Value(0.1), "Timeout of the driver").asFloat64();
+    const bool resetAtStartup = config.check("reset_at_startup", yarp::os::Value(true), "If true, reboot the device at startup (equivalent to the MTi Manager reset).").asBool();
 
     m_portInfo = XsPortInfo(comPortString, XsBaud::numericToRate(baudRate));
 
@@ -285,6 +286,41 @@ bool XsensMT::open(yarp::os::Searchable &config)
     {
         yError("xsensmt: No MTi device found. Aborting.");
         return false;
+    }
+
+    // Restore the factory defaults and reboot the device to recover from a
+    // possibly corrupted persistent state. A known symptom of such a corrupted
+    // state is the orientation output being silently disabled (the device only
+    // streams inertial data and the orientation is reported as NaN). A plain
+    // reboot is not enough to recover from this: the factory defaults have to be
+    // restored (this is equivalent to the "Restore to factory defaults" action
+    // available in the MTi Manager GUI). restoreFactoryDefaults() must be issued
+    // while the device is in configuration mode.
+    if (resetAtStartup)
+    {
+        yInfo("xsensmt: Restoring factory defaults and rebooting the device.");
+        if (!m_xsensDevice->restoreFactoryDefaults())
+        {
+            yError("xsensmt: Could not restore the device factory defaults. Aborting.");
+            return false;
+        }
+
+        if (!m_xsensDevice->reset())
+        {
+            yError("xsensmt: Could not reset the device. Aborting.");
+            return false;
+        }
+
+        // After the reboot the device should be back in configuration mode, but
+        // make sure we are in configuration mode before configuring it.
+        if (!m_xsensDevice->gotoConfig())
+        {
+            yError("xsensmt: Could not put device in configuration mode after reset.");
+            return false;
+        }
+
+        // Refresh the device id in case it changed after the reboot.
+        m_portInfo.setDeviceId(m_xsensDevice->deviceId());
     }
 
     // Configure the device. First Check if the device is an MTi
